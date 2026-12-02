@@ -169,7 +169,7 @@ The scripts only automate standard commands. Without them:
 
 ## The full log of running the demo
 
-```bash
+```console
 ubuntu@confdb-lab:/work$ scripts/00-check-prereqs.sh 
 snapd
 $ snap version
@@ -482,6 +482,8 @@ For each rejection, the validation hook has status **`Error`**, while the commit
 The `context-length=200000` schema violation is rejected before a change is created, so its error appears earlier in the terminal rather than in this summary.
 
 > **snapd 2.78 limitation:** `snapctl` can return exit status `0` despite a hook rejection. The failed change and its task details reveal the actual outcome.
+
+More detail on this bug is documented in: [docs/bug-explained.md](docs/bug-explained.md).
 
 ## Mock model catalog
 
