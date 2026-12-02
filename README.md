@@ -19,6 +19,7 @@ flowchart LR
   end
   subgraph snapd [snapd confdb: demo-llm]
     settings[(settings, catalog<br/>persisted)]
+    status_read[Read status view]
     status[(status<br/>ephemeral)]
   end
   subgraph run [demo-llm-runner]
@@ -30,7 +31,10 @@ flowchart LR
   settings -- "notify after commit" --> ov
   ov -. "desired.json" .-> srv
   srv -. "status.json" .-> lv
-  lv -- "fill in on every read" --> status
+  reader([status reader]) -- "snap get .../status" --> status_read
+  status_read -- "invoke load-view hook" --> lv
+  lv -- "populate read transaction" --> status
+  status -- "return live values" --> reader
   client([chat client]) -- "HTTP /v1/chat/completions" --> srv
 ```
 
