@@ -1,0 +1,27 @@
+#!/usr/bin/env python3
+"""observe-view hook of the runner (observer of the `runtime` view).
+
+snapd runs this after a committed write changed data visible through
+demo-llm/runtime (settings or catalog), whoever made the write.
+
+Hooks block the transaction, so this does NOT load a model. It only saves
+the new desired state to $SNAP_COMMON/desired.json; the server daemon
+(bin/run-server) notices the change within ~2 seconds and reloads.
+
+A failure here is logged by snapd but cannot undo the commit.
+"""
+
+import json
+import os
+import sys
+
+sys.path.insert(0, os.path.join(os.environ["SNAP"], "lib"))
+from demo_llm_common import log, view_get  # noqa: E402
+
+desired = view_get("llm-runtime")
+path = os.path.join(os.environ["SNAP_COMMON"], "desired.json")
+tmp = path + ".tmp"
+with open(tmp, "w") as f:
+    json.dump(desired, f, indent=2, sort_keys=True)
+os.replace(tmp, path)  # atomic: the daemon never reads a half-written file
+log(f"observe-view: new desired settings={desired.get('settings', {})}")

@@ -1,0 +1,49 @@
+name: demo-llm-manager
+base: core24
+version: "0.1"
+summary: Custodian of the demo-llm confdb - selects and validates LLM settings
+description: |
+  Part of the demo-llm confdb demo. This snap owns the desired LLM settings
+  and the model catalog. Its change-view hook validates every change before
+  snapd commits it. It never talks to the runner snap directly.
+
+  The account below is replaced by scripts/03-build.sh with the account ID
+  from config.env. Build with that script, or replace YOUR_ACCOUNT_ID by hand.
+grade: devel
+confinement: strict
+
+plugs:
+  # custodian of the admin view: runs change-view-llm-admin on every write
+  llm-admin:
+    interface: confdb
+    account: YOUR_ACCOUNT_ID
+    view: demo-llm/admin
+    role: custodian
+  # custodian of the runtime view (no hooks): every view needs a connected
+  # custodian, otherwise snapd refuses reads through it
+  llm-runtime:
+    interface: confdb
+    account: YOUR_ACCOUNT_ID
+    view: demo-llm/runtime
+    role: custodian
+  # plain reader of the live status (the runner is that view's custodian)
+  llm-status:
+    interface: confdb
+    account: YOUR_ACCOUNT_ID
+    view: demo-llm/status
+
+apps:
+  demo-llm-manager:
+    command: bin/demo-llm-manager
+    plugs: [llm-admin, llm-status, network]
+  # handy for experiments: sudo snap run --shell demo-llm-manager.sh
+  sh:
+    command: bin/sh
+    plugs: [llm-admin, llm-runtime, llm-status]
+
+parts:
+  manager:
+    plugin: dump
+    source: src
+    stage-packages:
+      - python3

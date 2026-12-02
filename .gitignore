@@ -1,0 +1,20 @@
+# local configuration (account ID, key name)
+config.env
+
+# build output: rendered/signed assertions, snaps, build copies
+build/
+*.snap
+
+# snapcraft
+parts/
+prime/
+stage/
+.craft/
+
+# python
+__pycache__/
+*.pyc
+
+# never commit store credentials
+login*.txt
+*.login

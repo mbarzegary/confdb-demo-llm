@@ -1,0 +1,33 @@
+#!/usr/bin/env python3
+"""load-view hook of the runner (custodian of the `status` view).
+
+`status.*` is marked ephemeral in the schema: the truth lives in the running
+server, not in snapd. Whenever anyone reads demo-llm/status (snap get,
+snapctl get, the REST API), snapd runs this hook first, and it loads the
+live values into the read transaction.
+
+The status view is read-only, and load-view can only write through a
+writable view, so it writes through :llm-status-provider (same schema,
+read-write view, only plugged by this snap).
+"""
+
+import json
+import os
+import sys
+
+sys.path.insert(0, os.path.join(os.environ["SNAP"], "lib"))
+from demo_llm_common import log, view_set  # noqa: E402
+
+path = os.path.join(os.environ["SNAP_COMMON"], "status.json")
+try:
+    with open(path) as f:
+        status = json.load(f)
+except (OSError, ValueError):
+    status = {"state": "stopped"}
+
+# only send keys the schema knows about
+allowed = ("state", "model", "engine", "endpoint", "error", "updated")
+status = {k: v for k, v in status.items() if k in allowed and v not in (None, "")}
+
+view_set("llm-status-provider", {"status": status})
+log(f"load-view: served status state={status.get('state')} model={status.get('model', '-')}")

@@ -1,0 +1,108 @@
+# confdb-schema source for the demo-llm confdb.
+#
+# This file is NOT a signed assertion. scripts/02-publish-schema.sh renders it:
+#   - fills in account-id / authority-id from config.env
+#   - sets revision and timestamp
+#   - normalises the body JSON (2-space indent, sorted keys, as snapd expects)
+# and then either signs it locally (default) or uploads it to the Store.
+#
+# Storage layout (v1.*):
+#   settings  desired state, written by the manager, read by the runner   (persisted)
+#   catalog   models the manager allows                                    (persisted)
+#   status    live state of the model server, owned by the runner          (ephemeral)
+# device and threads remain valid for existing mock configurations, but are unused.
+type: confdb-schema
+authority-id: YOUR_ACCOUNT_ID
+account-id: YOUR_ACCOUNT_ID
+name: demo-llm
+summary: Demo - a manager snap controlling an LLM that runs in another snap
+views:
+  # manager (custodian): change settings and the catalog
+  admin:
+    summary: Manage LLM settings and the model catalog
+    rules:
+      - request: settings.{setting}
+        storage: v1.settings.{setting}
+        access: read-write
+      - request: catalog.{model}
+        storage: v1.catalog.{model}
+        access: read-write
+  # runner (observer): read what it must apply. The manager is also a
+  # custodian of this view, because every view needs a connected custodian.
+  runtime:
+    summary: Read the settings and catalog the runner must apply
+    rules:
+      - request: settings.{setting}
+        storage: v1.settings.{setting}
+        access: read
+      - request: catalog.{model}
+        storage: v1.catalog.{model}
+        access: read
+  # everyone: read live status. The runner is the custodian and provides
+  # the load-view hook that fetches the live values.
+  status:
+    summary: Read the live status of the LLM runner
+    rules:
+      - request: status
+        storage: v1.status
+        access: read
+  # runner only: a writable path to the same storage, used from inside the
+  # runner's load-view hook (load-view can only write through a writable view).
+  status-provider:
+    summary: Runner-internal write path for live status
+    rules:
+      - request: status
+        storage: v1.status
+        access: read-write
+body: |-
+  {
+    "storage": {
+      "aliases": {
+        "model-name": {
+          "type": "string",
+          "pattern": "^[a-z0-9][a-z0-9.-]{1,62}$"
+        }
+      },
+      "schema": {
+        "v1": {
+          "schema": {
+            "settings": {
+              "schema": {
+                "model": "${model-name}",
+                "context-length": { "type": "int", "min": 256, "max": 131072 },
+                "temperature": { "type": "number", "min": 0, "max": 2 },
+                "device": { "type": "string", "choices": ["auto", "cpu", "gpu"] },
+                "threads": { "type": "int", "min": 1, "max": 256 },
+                "enabled": "bool"
+              }
+            },
+            "catalog": {
+              "keys": "${model-name}",
+              "values": {
+                "schema": {
+                  "engine": { "type": "string", "choices": ["mock"] },
+                  "max-context": { "type": "int", "min": 256, "max": 131072 },
+                  "min-memory-mb": { "type": "int", "min": 0 }
+                },
+                "required": ["engine", "max-context"]
+              }
+            },
+            "status": {
+              "schema": {
+                "state": {
+                  "type": "string",
+                  "choices": ["stopped", "loading", "ready", "error"],
+                  "ephemeral": true
+                },
+                "model": { "type": "string", "ephemeral": true },
+                "engine": { "type": "string", "ephemeral": true },
+                "endpoint": { "type": "string", "ephemeral": true },
+                "error": { "type": "string", "ephemeral": true },
+                "updated": { "type": "string", "ephemeral": true }
+              }
+            }
+          }
+        }
+      }
+    }
+  }

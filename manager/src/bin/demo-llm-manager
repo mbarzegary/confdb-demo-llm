@@ -1,0 +1,167 @@
+#!/usr/bin/env python3
+"""demo-llm-manager: a small CLI around the manager's confdb views.
+
+Users never need the long account ID: inside the snap, views are addressed
+through plug names (:llm-admin, :llm-status).
+
+Writing needs root (like `snap set`): run it with sudo.
+"""
+
+import argparse
+import json
+import os
+import subprocess
+import sys
+import time
+import urllib.request
+
+sys.path.insert(0, os.path.join(os.environ["SNAP"], "lib"))
+from demo_llm_common import view_get, view_set, view_unset  # noqa: E402
+
+ADMIN, STATUS = "llm-admin", "llm-status"
+
+
+def need_root():
+    if os.geteuid() != 0:
+        sys.exit("this command changes confdb data: run it with sudo")
+
+
+def parse_value(text):
+    """Accept JSON (numbers, booleans, objects) and fall back to a plain string."""
+    try:
+        return json.loads(text)
+    except ValueError:
+        return text
+
+
+def write(values):
+    need_root()
+    try:
+        view_set(ADMIN, values)
+    except subprocess.CalledProcessError:
+        # snapctl already printed snapd's error, which includes the reason
+        # given by the change-view hook (or the schema violation)
+        sys.exit(1)
+
+
+def cmd_catalog_add(a):
+    entry = {"engine": a.engine, "max-context": a.max_context}
+    if a.min_memory_mb is not None:
+        entry["min-memory-mb"] = a.min_memory_mb
+    write({f"catalog.{a.name}": entry})
+
+
+def cmd_catalog_rm(a):
+    need_root()
+    try:
+        view_unset(ADMIN, f"catalog.{a.name}")
+    except subprocess.CalledProcessError:
+        sys.exit(1)
+
+
+def cmd_use(a):
+    write({"settings.model": a.name})
+
+
+def cmd_set(a):
+    values = {}
+    for pair in a.pairs:
+        if "=" not in pair:
+            sys.exit(f"expected key=value, got {pair!r}")
+        key, value = pair.split("=", 1)
+        values[f"settings.{key}"] = parse_value(value)
+    write(values)
+
+
+def cmd_enable(_):
+    write({"settings.enabled": True})
+
+
+def cmd_disable(_):
+    write({"settings.enabled": False})
+
+
+def cmd_show(_):
+    print(json.dumps(view_get(ADMIN), indent=2, sort_keys=True))
+
+
+def get_status():
+    # reading the status view makes snapd run the runner's load-view hook
+    return view_get(STATUS).get("status", {})
+
+
+def cmd_status(_):
+    print(json.dumps(get_status(), indent=2, sort_keys=True))
+
+
+def cmd_wait_ready(a):
+    deadline = time.time() + a.timeout
+    while time.time() < deadline:
+        st = get_status()
+        state = st.get("state")
+        print(f"  state={state} model={st.get('model', '-')}", flush=True)
+        if state == "ready":
+            return
+        if state == "error":
+            sys.exit(f"runner reported an error: {st.get('error')}")
+        time.sleep(a.interval)
+    sys.exit(f"not ready after {a.timeout}s")
+
+
+def cmd_chat(a):
+    st = get_status()
+    if st.get("state") != "ready":
+        sys.exit(f"runner is not ready (state={st.get('state')})")
+    body = json.dumps({"messages": [{"role": "user", "content": a.prompt}], "max_tokens": a.max_tokens}).encode()
+    req = urllib.request.Request(st["endpoint"] + "/v1/chat/completions", data=body,
+                                 headers={"Content-Type": "application/json"})
+    with urllib.request.urlopen(req, timeout=300) as resp:
+        answer = json.load(resp)
+    print(answer["choices"][0]["message"]["content"])
+
+
+def main():
+    p = argparse.ArgumentParser(prog="demo-llm-manager", description=__doc__,
+                                formatter_class=argparse.RawDescriptionHelpFormatter)
+    sub = p.add_subparsers(dest="cmd", required=True)
+
+    s = sub.add_parser("catalog-add", help="add or replace a model in the catalog")
+    s.add_argument("name")
+    s.add_argument("--engine", choices=["mock"], default="mock", help="defaults to mock (the only engine)")
+    s.add_argument("--max-context", type=int, required=True)
+    s.add_argument("--min-memory-mb", type=int)
+    s.set_defaults(func=cmd_catalog_add)
+
+    s = sub.add_parser("catalog-rm", help="remove a model from the catalog")
+    s.add_argument("name")
+    s.set_defaults(func=cmd_catalog_rm)
+
+    s = sub.add_parser("use", help="select the model to run")
+    s.add_argument("name")
+    s.set_defaults(func=cmd_use)
+
+    s = sub.add_parser("set", help="set settings, e.g. temperature=0.2 context-length=8192")
+    s.add_argument("pairs", nargs="+")
+    s.set_defaults(func=cmd_set)
+
+    sub.add_parser("enable", help="start serving").set_defaults(func=cmd_enable)
+    sub.add_parser("disable", help="stop serving").set_defaults(func=cmd_disable)
+    sub.add_parser("show", help="print settings and catalog").set_defaults(func=cmd_show)
+    sub.add_parser("status", help="print live runner status").set_defaults(func=cmd_status)
+
+    s = sub.add_parser("wait-ready", help="poll status until the model is ready")
+    s.add_argument("--timeout", type=int, default=120)
+    s.add_argument("--interval", type=float, default=2)
+    s.set_defaults(func=cmd_wait_ready)
+
+    s = sub.add_parser("chat", help="send one prompt to the runner over HTTP (not via confdb)")
+    s.add_argument("prompt")
+    s.add_argument("--max-tokens", type=int, default=128)
+    s.set_defaults(func=cmd_chat)
+
+    args = p.parse_args()
+    args.func(args)
+
+
+if __name__ == "__main__":
+    main()

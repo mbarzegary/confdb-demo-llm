@@ -1,0 +1,54 @@
+name: demo-llm-runner
+base: core24
+version: "0.1"
+summary: Runs an LLM server configured through the demo-llm confdb
+description: |
+  Part of the demo-llm confdb demo. This snap never receives commands from
+  the manager. It observes the desired settings in confdb, (re)starts its
+  model server when they change, and owns the live status, which snapd
+  fetches from it on demand through the load-view hook.
+
+  The model server is a tiny OpenAI-compatible mock that starts in seconds
+  without model downloads.
+
+  The account below is replaced by scripts/03-build.sh with the account ID
+  from config.env. Build with that script, or replace YOUR_ACCOUNT_ID by hand.
+grade: devel
+confinement: strict
+
+plugs:
+  # observer of the desired state: observe-view-llm-runtime runs after commits
+  llm-runtime:
+    interface: confdb
+    account: YOUR_ACCOUNT_ID
+    view: demo-llm/runtime
+  # custodian of the read-only status view: load-view-llm-status runs
+  # whenever anyone reads it, and fills in the live values
+  llm-status:
+    interface: confdb
+    account: YOUR_ACCOUNT_ID
+    view: demo-llm/status
+    role: custodian
+  # writable path to the same storage, only used inside load-view-llm-status
+  llm-status-provider:
+    interface: confdb
+    account: YOUR_ACCOUNT_ID
+    view: demo-llm/status-provider
+
+apps:
+  server:
+    command: bin/run-server
+    daemon: simple
+    restart-condition: always
+    plugs: [network-bind, network, llm-runtime]
+  # handy for experiments: sudo snap run --shell demo-llm-runner.sh
+  sh:
+    command: bin/sh
+    plugs: [llm-runtime, llm-status, llm-status-provider]
+
+parts:
+  runner:
+    plugin: dump
+    source: src
+    stage-packages:
+      - python3

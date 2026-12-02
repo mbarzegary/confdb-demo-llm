@@ -1,0 +1,142 @@
+#!/usr/bin/env python3
+"""Supervisor daemon of demo-llm-runner (the `server` app).
+
+Loop, every POLL seconds:
+  1. read $SNAP_COMMON/desired.json (written by observe-view-llm-runtime;
+     on first start it is fetched once with `snapctl get --view :llm-runtime`)
+  2. if the desired state changed: stop the engine, start the new one
+  3. track the engine: loading -> ready (health check) or error
+  4. write $SNAP_COMMON/status.json (served to readers by load-view-llm-status)
+
+Prompts never go through confdb: clients call the engine's HTTP API directly
+(the endpoint is published in status.endpoint).
+"""
+
+import datetime
+import json
+import os
+import signal
+import subprocess
+import sys
+import time
+import urllib.request
+
+sys.path.insert(0, os.path.join(os.environ["SNAP"], "lib"))
+from demo_llm_common import log, view_get  # noqa: E402
+
+SNAP, COMMON = os.environ["SNAP"], os.environ["SNAP_COMMON"]
+DESIRED = os.path.join(COMMON, "desired.json")
+STATUS = os.path.join(COMMON, "status.json")
+PORT = int(os.environ.get("DEMO_LLM_PORT", "8326"))
+ENDPOINT = f"http://127.0.0.1:{PORT}"
+POLL = 2
+
+proc = None          # running engine process
+current_key = None   # desired state the engine was started with
+status = {"state": "stopped"}
+
+
+def write_status(**fields):
+    global status
+    status = {k: v for k, v in fields.items() if v not in (None, "")}
+    status["updated"] = datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds")
+    tmp = STATUS + ".tmp"
+    with open(tmp, "w") as f:
+        json.dump(status, f, indent=2, sort_keys=True)
+    os.replace(tmp, STATUS)
+    log(f"server: status -> {status['state']} {status.get('model', '')} {status.get('error', '')}".rstrip())
+
+
+def read_desired():
+    if not os.path.exists(DESIRED):
+        # first start: no observe-view has run yet, so ask confdb once
+        data = view_get("llm-runtime")
+        if not data:
+            return {}
+        with open(DESIRED, "w") as f:
+            json.dump(data, f, indent=2, sort_keys=True)
+    try:
+        with open(DESIRED) as f:
+            return json.load(f)
+    except (OSError, ValueError):
+        return {}
+
+
+def stop_engine():
+    global proc
+    if proc and proc.poll() is None:
+        log(f"server: stopping engine pid={proc.pid}")
+        proc.terminate()
+        try:
+            proc.wait(timeout=15)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+            proc.wait()
+    proc = None
+
+
+def apply(desired):
+    global proc
+    stop_engine()
+    s = desired.get("settings", {})
+    catalog = desired.get("catalog", {})
+    model = s.get("model")
+    if not s.get("enabled", True) or not model:
+        write_status(state="stopped", model=model)
+        return
+    entry = catalog.get(model)
+    if entry is None:
+        write_status(state="error", model=model, error=f"model {model!r} not in catalog")
+        return
+    engine = entry.get("engine", "mock")
+    if engine != "mock":
+        write_status(state="error", model=model, engine=engine,
+                     error=f"unsupported engine {engine!r}; only mock is supported")
+        return
+    cmd = [sys.executable, os.path.join(SNAP, "bin", "mock-llm-server"),
+           "--port", str(PORT), "--model", model, "--temperature", str(s.get("temperature", 0.7)),
+           "--context-length", str(s.get("context-length", 4096)), "--load-seconds", "3"]
+    log(f"server: starting mock engine: {' '.join(cmd)}")
+    proc = subprocess.Popen(cmd)
+    write_status(state="loading", model=model, engine=engine, endpoint=ENDPOINT)
+
+
+def healthy():
+    try:
+        with urllib.request.urlopen(ENDPOINT + "/health", timeout=2) as r:
+            return r.status == 200
+    except Exception:
+        return False
+
+
+def shutdown(*_):
+    stop_engine()
+    write_status(state="stopped", model=status.get("model"))
+    sys.exit(0)
+
+
+def main():
+    global current_key
+    signal.signal(signal.SIGTERM, shutdown)
+    signal.signal(signal.SIGINT, shutdown)
+    write_status(state="stopped")
+    while True:
+        desired = read_desired()
+        key = json.dumps(desired, sort_keys=True)
+        if key != current_key:
+            log("server: desired state changed, applying")
+            current_key = key
+            apply(desired)
+        elif proc is not None:
+            if proc.poll() is not None:
+                write_status(state="error", model=status.get("model"), engine=status.get("engine"),
+                             error=f"engine exited with code {proc.returncode}")
+                stop_engine()
+            elif status.get("state") == "loading" and healthy():
+                write_status(state="ready", model=status.get("model"), engine=status.get("engine"),
+                             endpoint=ENDPOINT)
+        time.sleep(POLL)
+
+
+if __name__ == "__main__":
+    main()

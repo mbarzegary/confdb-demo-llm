@@ -1,0 +1,74 @@
+#!/usr/bin/env python3
+"""change-view hook of the manager (custodian of the `admin` view).
+
+snapd runs this for every write through demo-llm/admin, before the change is
+committed. `snapctl get --view :llm-admin` already returns the proposed data.
+
+It can:
+  - reject the write with `snapctl fail <reason>`
+  - modify the write with `snapctl set --view :llm-admin ...`
+
+Policy implemented here:
+  1. the selected model must be in the catalog
+  2. context-length must not exceed the model's max-context
+  3. the machine must have the model's min-memory-mb available
+  4. missing settings get sensible defaults (instead of being rejected)
+"""
+
+import os
+import sys
+
+sys.path.insert(0, os.path.join(os.environ["SNAP"], "lib"))
+from demo_llm_common import fail, log, view_get, view_set  # noqa: E402
+
+PLUG = "llm-admin"
+DEFAULTS = {"context-length": 4096, "temperature": 0.7, "device": "auto", "threads": 4, "enabled": True}
+
+
+def available_memory_mb():
+    with open("/proc/meminfo") as f:
+        for line in f:
+            if line.startswith("MemAvailable:"):
+                return int(line.split()[1]) // 1024
+    return 0
+
+
+data = view_get(PLUG)
+before = view_get(PLUG, previous=True)
+settings = data.get("settings", {})
+catalog = data.get("catalog", {})
+log(f"change-view: proposed settings={settings} catalog={sorted(catalog)}")
+
+model = settings.get("model")
+if model:
+    # 1. selected model must exist
+    if model not in catalog:
+        if model in before.get("catalog", {}):
+            fail(f"cannot remove '{model}' from the catalog while it is the selected model")
+        fail(f"model '{model}' is not in the catalog; add it with: demo-llm-manager catalog-add {model} ...")
+    entry = catalog[model]
+
+    # 2. context must fit the model
+    ctx = settings.get("context-length", min(DEFAULTS["context-length"], entry["max-context"]))
+    if ctx > entry["max-context"]:
+        fail(f"context-length {ctx} exceeds max-context {entry['max-context']} of '{model}'")
+
+    # 3. enough memory (only checked when the model selection changes)
+    need = entry.get("min-memory-mb", 0)
+    have = available_memory_mb()
+    if model != before.get("settings", {}).get("model") and need > have:
+        fail(f"'{model}' needs {need} MB of available memory, this machine has {have} MB")
+
+# 4. defaults: modify the transaction instead of rejecting it
+if settings:
+    missing = {}
+    for key, value in DEFAULTS.items():
+        if key not in settings:
+            if key == "context-length" and model in catalog:
+                value = min(value, catalog[model]["max-context"])
+            missing[f"settings.{key}"] = value
+    if missing:
+        log(f"change-view: adding defaults {missing}")
+        view_set(PLUG, missing)
+
+log("change-view: accepted")
